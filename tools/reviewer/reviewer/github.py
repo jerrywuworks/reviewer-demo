@@ -18,9 +18,9 @@ class GitHub:
                               capture_output=True, check=True).stdout
 
     def review(self, findings: list[Finding], merges: list[dict], commit_id: str | None = None,
-               push_error: str | None = None) -> None:
+               push_error: str | None = None, refuted: list[Finding] = ()) -> None:
         """commit_id: the reviewed commit, so inline line numbers stay right after fixes land."""
-        payload = {"body": summary(findings, merges, push_error), "event": "COMMENT",
+        payload = {"body": summary(findings, merges, push_error, refuted), "event": "COMMENT",
                    "comments": inline_comments(findings)}
         if commit_id:
             payload["commit_id"] = commit_id

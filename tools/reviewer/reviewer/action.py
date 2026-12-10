@@ -54,7 +54,10 @@ def main(argv=None, gh=None) -> int:
                 if sha:
                     f.fix_commit_url = f"{server}/{gh.repository}/commit/{sha}"
 
-    gh.review(findings, merges, commit_id=reviewed, push_error=push_error)
+    # the audit holds every finding; refuted ones are named in the summary
+    refuted = [Finding.from_dict({k: v for k, v in d.items() if k != "error"})
+               for d in audit.get("findings", []) if d.get("outcome") == "refuted"]
+    gh.review(findings, merges, commit_id=reviewed, push_error=push_error, refuted=refuted)
     gh.status("success", "Review completed" + ("; fixes not pushed" if push_error else ""),
               status_sha)
     return 0

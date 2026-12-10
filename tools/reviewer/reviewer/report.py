@@ -3,7 +3,9 @@
 from reviewer.finding import Finding, Outcome
 
 
-def summary(findings: list[Finding], merges: list[dict], push_error: str | None = None) -> str:
+def summary(findings: list[Finding], merges: list[dict], push_error: str | None = None,
+            refuted: list[Finding] = ()) -> str:
+    """refuted: findings a test disproved. They get no inline comment, so they are listed here."""
     kept = [f for f in findings if f.outcome != Outcome.REFUTED]
     confirmed = sum(f.outcome == Outcome.CONFIRMED for f in kept)
     fixes = sum(bool(m.get("kept")) for m in merges)
@@ -12,8 +14,13 @@ def summary(findings: list[Finding], merges: list[dict], push_error: str | None 
     if push_error:
         lines += [f"{fixes} fix commit(s) not pushed: {push_error}", ""]
     if not kept:
-        lines.append("No actionable findings.")
-    return "\n".join(lines)
+        lines += ["No actionable findings.", ""]
+    if refuted:
+        lines.append(f"{len(refuted)} finding(s) dropped because a test showed they are not problems:")
+        for f in refuted:
+            text = f.explanation if len(f.explanation) <= 160 else f.explanation[:157] + "..."
+            lines.append(f"- `{f.location.file}:{f.location.start_line}` {f.category}: {text}")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def inline_comments(findings: list[Finding]) -> list[dict]:
