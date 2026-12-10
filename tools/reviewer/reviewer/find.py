@@ -1,4 +1,4 @@
-"""Find step: ask a Groq-hosted model for candidate findings on a diff."""
+"""Find step: ask a model for candidate findings on a diff; also the chat client every step uses."""
 
 import json
 import os
@@ -9,7 +9,15 @@ import urllib.request
 
 from reviewer.finding import Finding, Location
 
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+# Both speak OpenAI's Chat Completions API. OpenAI runs the reviewer; Groq's open models
+# are the cheap comparison. temperature None: sent as the API default, because OpenAI's
+# reasoning models reject any other value.
+PROVIDERS = {
+    "openai": {"url": OPENAI_URL, "key": "OPENAI_API_KEY", "temperature": None},
+    "groq": {"url": GROQ_URL, "key": "GROQ_API_KEY", "temperature": 0},
+}
 ATTEMPTS = 3  # tries per chat call on 429, 5xx, timeouts and network errors
 BACKOFF = 2.0  # seconds before the first retry; doubles each time
 MAX_WAIT = 30.0  # cap on any one wait, Retry-After included
@@ -30,21 +38,30 @@ REPROMPT = """Your reply was not the JSON object asked for. Answer again with on
 {"findings": [...]} as described, and nothing else."""
 
 
-def groq_chat(model: str, messages: list[dict], sleep=time.sleep) -> str:
-    """One chat completion on Groq (OpenAI-compatible API); returns the reply text.
+def chat_with(provider: str):
+    """A chat(model, messages) function for one provider in PROVIDERS."""
+    if provider not in PROVIDERS:
+        raise ValueError(f"unknown provider {provider!r}; use one of {sorted(PROVIDERS)}")
+    cfg = PROVIDERS[provider]
+
+    def chat(model: str, messages: list[dict], sleep=time.sleep) -> str:
+        return _chat(cfg, model, messages, sleep)
+    return chat
+
+
+def _chat(cfg: dict, model: str, messages: list[dict], sleep) -> str:
+    """One chat completion; returns the reply text.
 
     Retries 429, 5xx, timeouts and network errors with backoff; other errors raise at once.
     """
+    body = {"model": model, "messages": messages, "response_format": {"type": "json_object"}}
+    if cfg["temperature"] is not None:
+        body["temperature"] = cfg["temperature"]
     req = urllib.request.Request(
-        GROQ_URL,
-        data=json.dumps({
-            "model": model,
-            "messages": messages,
-            "temperature": 0,
-            "response_format": {"type": "json_object"},
-        }).encode(),
+        cfg["url"],
+        data=json.dumps(body).encode(),
         headers={
-            "Authorization": f"Bearer {os.environ['GROQ_API_KEY']}",
+            "Authorization": f"Bearer {os.environ[cfg['key']]}",
             "Content-Type": "application/json",
         },
     )
@@ -63,6 +80,10 @@ def groq_chat(model: str, messages: list[dict], sleep=time.sleep) -> str:
                 raise
             wait = BACKOFF * 2 ** attempt
         sleep(min(wait, MAX_WAIT))
+
+
+openai_chat = chat_with("openai")
+groq_chat = chat_with("groq")
 
 
 def _retry_after(err) -> float | None:
@@ -103,7 +124,7 @@ def parse_findings(reply: str) -> list[Finding]:
     return list(best.values())
 
 
-def find(diff: str, model: str, chat=groq_chat) -> list[Finding]:
+def find(diff: str, model: str, chat=openai_chat) -> list[Finding]:
     if not diff.strip():
         return []
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": diff}]

@@ -10,23 +10,26 @@ from datetime import datetime, timezone
 
 from reviewer.audit import write_audit
 from reviewer.calibrate import calibrate
-from reviewer.find import find, groq_chat
+from reviewer.find import PROVIDERS, chat_with, find
 from reviewer.finding import Outcome
 from reviewer.merge import merge_fixes
 from reviewer.verify import verify_and_fix
 
 
-def main(argv=None, chat=groq_chat) -> int:
+def main(argv=None, chat=None) -> int:
     p = argparse.ArgumentParser(prog="reviewer", description=__doc__)
     p.add_argument("--repo", default=".", help="path to the git checkout (default: .)")
     p.add_argument("--base", required=True, help="base ref, e.g. origin/main")
     p.add_argument("--head", default="HEAD", help="head ref (default: HEAD)")
-    p.add_argument("--model", required=True, help="Groq model id")
+    p.add_argument("--model", required=True, help="model id at the provider")
+    p.add_argument("--provider", choices=sorted(PROVIDERS), default="openai",
+                   help="model API (default: openai; groq for the cheap open-model comparison)")
     p.add_argument("--out", help="write JSON here instead of stdout")
     p.add_argument("--audit", help="write the run's audit log (JSON) here")
     p.add_argument("--no-fix", action="store_true", help="verify only, commit no fixes")
     p.add_argument("--cap", type=int, default=3, help="most fix commits per run (default: 3)")
     args = p.parse_args(argv)
+    chat = chat or chat_with(args.provider)
 
     def git(*a):
         return subprocess.run(["git", "-C", args.repo, *a],
@@ -64,6 +67,7 @@ def main(argv=None, chat=groq_chat) -> int:
     merges = merge_fixes(args.repo, fixes, args.cap) if fixes else []
     if args.audit:
         write_audit(args.audit, {
+            "provider": args.provider,
             "model": args.model,
             "base": base_sha,
             "head": head_sha,

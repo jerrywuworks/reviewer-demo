@@ -19,14 +19,14 @@ the `agentic-review-audit` artifact on the Action run.
 - `.github/workflows/reviewer.yml` runs on PRs opened or marked ready for review.
   Draft PRs are skipped.
 - `tools/reviewer/` is a copy of the reviewer package from the course repo
-  (`final-project/reviewer/`, commit `124058f`). It isn't part of this project's test suite.
+  (`final-project/reviewer/`, commit `c7f0647`). It isn't part of this project's test suite.
 - Reproducing tests run in a bubblewrap sandbox with no network and no secrets.
-- The model is `openai/gpt-oss-120b` on Groq. Set the repo variable `REVIEWER_MODEL` to change it.
+- The model is `gpt-5.6-luna` on OpenAI. Set the repo variable `REVIEWER_MODEL` to change it.
 
 ## Setup
 
 ```
-gh secret set GROQ_API_KEY -R jerrywuworks/reviewer-demo
+gh secret set OPENAI_API_KEY -R jerrywuworks/reviewer-demo
 ```
 
 To re-run a review, convert the PR to a draft and mark it ready again.
