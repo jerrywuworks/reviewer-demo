@@ -11,8 +11,7 @@ from reviewer.finding import Finding, Location
 
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-# Both speak OpenAI's Chat Completions API. OpenAI runs the reviewer; Groq's open models
-# are the cheap comparison. temperature None: sent as the API default, because OpenAI's
+# OpenAI-compatible Chat Completions providers. Claude (the default) is in claude.py. temperature None: sent as the API default, because OpenAI's
 # reasoning models reject any other value.
 PROVIDERS = {
     "openai": {"url": OPENAI_URL, "key": "OPENAI_API_KEY", "temperature": None},
@@ -38,10 +37,16 @@ REPROMPT = """Your reply was not the JSON object asked for. Answer again with on
 {"findings": [...]} as described, and nothing else."""
 
 
+PROVIDER_NAMES = ["anthropic", *PROVIDERS]  # anthropic: Claude via the official SDK (claude.py)
+
+
 def chat_with(provider: str):
-    """A chat(model, messages) function for one provider in PROVIDERS."""
+    """A chat(model, messages) function for one provider in PROVIDER_NAMES."""
+    if provider == "anthropic":
+        from reviewer.claude import claude_chat
+        return lambda model, messages: claude_chat(model, messages)
     if provider not in PROVIDERS:
-        raise ValueError(f"unknown provider {provider!r}; use one of {sorted(PROVIDERS)}")
+        raise ValueError(f"unknown provider {provider!r}; use one of {PROVIDER_NAMES}")
     cfg = PROVIDERS[provider]
 
     def chat(model: str, messages: list[dict], sleep=time.sleep) -> str:
@@ -82,6 +87,7 @@ def _chat(cfg: dict, model: str, messages: list[dict], sleep) -> str:
         sleep(min(wait, MAX_WAIT))
 
 
+claude_chat = chat_with("anthropic")
 openai_chat = chat_with("openai")
 groq_chat = chat_with("groq")
 
@@ -124,7 +130,7 @@ def parse_findings(reply: str) -> list[Finding]:
     return list(best.values())
 
 
-def find(diff: str, model: str, chat=openai_chat) -> list[Finding]:
+def find(diff: str, model: str, chat=claude_chat) -> list[Finding]:
     if not diff.strip():
         return []
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": diff}]

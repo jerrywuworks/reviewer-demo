@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from reviewer.audit import write_audit
 from reviewer.calibrate import calibrate
-from reviewer.find import PROVIDERS, chat_with, find
+from reviewer.find import PROVIDER_NAMES, chat_with, find
 from reviewer.finding import Outcome
 from reviewer.merge import merge_fixes
 from reviewer.verify import verify_and_fix
@@ -21,14 +21,20 @@ def main(argv=None, chat=None) -> int:
     p.add_argument("--repo", default=".", help="path to the git checkout (default: .)")
     p.add_argument("--base", required=True, help="base ref, e.g. origin/main")
     p.add_argument("--head", default="HEAD", help="head ref (default: HEAD)")
-    p.add_argument("--model", required=True, help="model id at the provider")
-    p.add_argument("--provider", choices=sorted(PROVIDERS), default="openai",
-                   help="model API (default: openai; groq for the cheap open-model comparison)")
+    p.add_argument("--model", help="model for both roles, unless a role sets its own")
+    p.add_argument("--reviewer-model", help="model that reviews the diff (Find)")
+    p.add_argument("--coder-model", help="model that writes tests and fixes (Verify, Fix)")
+    p.add_argument("--provider", choices=PROVIDER_NAMES, default="anthropic",
+                   help="model API (default: anthropic; groq for the cheap open-model comparison)")
     p.add_argument("--out", help="write JSON here instead of stdout")
     p.add_argument("--audit", help="write the run's audit log (JSON) here")
     p.add_argument("--no-fix", action="store_true", help="verify only, commit no fixes")
     p.add_argument("--cap", type=int, default=3, help="most fix commits per run (default: 3)")
     args = p.parse_args(argv)
+    reviewer_model = args.reviewer_model or args.model
+    coder_model = args.coder_model or args.model
+    if not (reviewer_model and coder_model):
+        p.error("give --model, or both --reviewer-model and --coder-model")
     chat = chat or chat_with(args.provider)
 
     def git(*a):
@@ -40,13 +46,13 @@ def main(argv=None, chat=None) -> int:
     base_sha = git("rev-parse", args.base).strip()
     head_sha = git("rev-parse", args.head).strip()
     diff = git("diff", f"{args.base}...{args.head}")
-    findings = find(diff, args.model, chat=chat)
+    findings = find(diff, reviewer_model, chat=chat)
     fixes, errors = [], {}
     def verify_one(i_f):
         i, f = i_f
         estimate = f.confidence
         try:
-            return i, verify_and_fix(f, diff, args.repo, args.base, args.head, args.model,
+            return i, verify_and_fix(f, diff, args.repo, args.base, args.head, coder_model,
                                      chat=chat, fix=not args.no_fix)
         except Exception as e:
             loc = f.location
@@ -68,7 +74,8 @@ def main(argv=None, chat=None) -> int:
     if args.audit:
         write_audit(args.audit, {
             "provider": args.provider,
-            "model": args.model,
+            "reviewer_model": reviewer_model,
+            "coder_model": coder_model,
             "base": base_sha,
             "head": head_sha,
             "started": started,

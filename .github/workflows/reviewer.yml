@@ -46,16 +46,18 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Run reviewer
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           PR_HEAD_REF: ${{ github.head_ref }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # passed through env, never pasted into the script, so a branch name can't inject shell
           BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
-          MODEL: ${{ vars.REVIEWER_MODEL || 'gpt-5.6-luna' }}
+          REVIEWER_MODEL: ${{ vars.REVIEWER_MODEL || 'claude-opus-5-5' }}
+          CODER_MODEL: ${{ vars.CODER_MODEL || 'claude-sonnet-5-5' }}
         run: >-
           reviewer-action --repo . --base "origin/$BASE_REF" --head HEAD
-          --provider openai --model "$MODEL" --audit audit.json
+          --provider anthropic --reviewer-model "$REVIEWER_MODEL"
+          --coder-model "$CODER_MODEL" --audit audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
