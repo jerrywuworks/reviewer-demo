@@ -1,0 +1,57 @@
+"""Action entry point: run the local reviewer, push its kept fixes, and publish its results."""
+
+import argparse
+import json
+import os
+import subprocess
+
+from reviewer.cli import main as review_main
+from reviewer.finding import Finding
+from reviewer.github import GitHub
+
+
+def _key(d: dict) -> tuple:
+    loc = d["location"]
+    return loc["file"], loc["start_line"], loc["end_line"], d["category"], d["explanation"]
+
+
+def main(argv=None, gh=None) -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--base", required=True)
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--model", required=True)
+    p.add_argument("--repo", default=".")
+    p.add_argument("--audit", default="audit.json")
+    args = p.parse_args(argv)
+    if review_main(["--repo", args.repo, "--base", args.base, "--head", args.head,
+                    "--model", args.model, "--audit", args.audit, "--out", "findings.json"]):
+        return 1
+    findings = [Finding.from_dict(x) for x in json.loads(open("findings.json").read())]
+    audit = json.loads(open(args.audit).read())
+    merges = audit.get("merges", [])
+    reviewed = audit.get("run", {}).get("head") or os.environ.get("GITHUB_SHA", args.head)
+    gh = gh or GitHub(os.environ["GITHUB_REPOSITORY"], int(os.environ["PR_NUMBER"]))
+
+    # The CLI committed the kept fixes on top of the reviewed head; publish them.
+    push_error, status_sha = None, reviewed
+    kept = {_key(m["finding"]): m["commit"] for m in merges if m.get("kept")}
+    if kept:
+        branch = os.environ.get("PR_HEAD_REF")
+        push_error = gh.push(args.repo, branch) if branch else "the PR's head branch is unknown"
+        if not push_error:
+            status_sha = subprocess.run(["git", "-C", args.repo, "rev-parse", "HEAD"],
+                                        capture_output=True, text=True, check=True).stdout.strip()
+            server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+            for f in findings:
+                sha = kept.get(_key(f.to_dict()))
+                if sha:
+                    f.fix_commit_url = f"{server}/{gh.repository}/commit/{sha}"
+
+    gh.review(findings, merges, commit_id=reviewed, push_error=push_error)
+    gh.status("success", "Review completed" + ("; fixes not pushed" if push_error else ""),
+              status_sha)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
