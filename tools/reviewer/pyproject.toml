@@ -3,6 +3,7 @@ name = "reviewer"
 version = "0.1.0"
 description = "Agentic code reviewer: verify findings with tests before commenting."
 requires-python = ">=3.11"
+dependencies = ["anthropic>=2"]
 
 [project.scripts]
 reviewer = "reviewer.cli:main"

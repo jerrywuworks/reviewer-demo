@@ -19,13 +19,19 @@ def main(argv=None, gh=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--base", required=True)
     p.add_argument("--head", default="HEAD")
-    p.add_argument("--model", required=True)
-    p.add_argument("--provider", default="openai")
+    p.add_argument("--model")
+    p.add_argument("--reviewer-model")
+    p.add_argument("--coder-model")
+    p.add_argument("--provider", default="anthropic")
     p.add_argument("--repo", default=".")
     p.add_argument("--audit", default="audit.json")
     args = p.parse_args(argv)
-    if review_main(["--repo", args.repo, "--base", args.base, "--head", args.head,
-                    "--model", args.model, "--provider", args.provider, "--audit", args.audit, "--out", "findings.json"]):
+    models = [x for flag, value in (("--model", args.model),
+                                    ("--reviewer-model", args.reviewer_model),
+                                    ("--coder-model", args.coder_model)) if value
+              for x in (flag, value)]
+    if review_main(["--repo", args.repo, "--base", args.base, "--head", args.head, *models,
+                    "--provider", args.provider, "--audit", args.audit, "--out", "findings.json"]):
         return 1
     findings = [Finding.from_dict(x) for x in json.loads(open("findings.json").read())]
     audit = json.loads(open(args.audit).read())

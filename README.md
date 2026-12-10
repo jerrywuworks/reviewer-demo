@@ -19,14 +19,15 @@ the `agentic-review-audit` artifact on the Action run.
 - `.github/workflows/reviewer.yml` runs on PRs opened or marked ready for review.
   Draft PRs are skipped.
 - `tools/reviewer/` is a copy of the reviewer package from the course repo
-  (`final-project/reviewer/`, commit `c7f0647`). It isn't part of this project's test suite.
+  (`final-project/reviewer/`, commit `d39ebba`). It isn't part of this project's test suite.
 - Reproducing tests run in a bubblewrap sandbox with no network and no secrets.
-- The model is `gpt-5.6-luna` on OpenAI. Set the repo variable `REVIEWER_MODEL` to change it.
+- Claude Opus 5.5 reviews the diff and Claude Sonnet 5.5 writes the tests and fixes. The repo
+  variables `REVIEWER_MODEL` and `CODER_MODEL` change either one.
 
 ## Setup
 
 ```
-gh secret set OPENAI_API_KEY -R jerrywuworks/reviewer-demo
+gh secret set ANTHROPIC_API_KEY -R jerrywuworks/reviewer-demo
 ```
 
 To re-run a review, convert the PR to a draft and mark it ready again.

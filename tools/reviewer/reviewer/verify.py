@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from reviewer.calibrate import calibrate
-from reviewer.find import openai_chat
+from reviewer.find import claude_chat
 from reviewer.finding import Finding, Outcome
 from reviewer.merge import NO_PYC, PYTEST, Fix, git
 
@@ -74,7 +74,7 @@ def ask(chat, model, messages) -> tuple[str, dict]:
 
 
 def verify_and_fix(finding: Finding, diff: str, repo, base: str, head=None, model=None,
-                   chat=openai_chat, fix=True, threshold=FIX_THRESHOLD,
+                   chat=claude_chat, fix=True, threshold=FIX_THRESHOLD,
                    max_attempts=MAX_ATTEMPTS, test_cmd=PYTEST) -> Fix | None:
     """Set finding.outcome and its calibrated confidence; return a Fix if one was found.
 
