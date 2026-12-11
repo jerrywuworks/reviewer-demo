@@ -8,7 +8,7 @@ def page_count(n_items, per_page):
 
 def page_items(items, page, per_page):
     """The items on page number `page`, counting from 1."""
-    start = page * per_page
+    start = (page - 1) * per_page
     return items[start:start + per_page]
 
 
