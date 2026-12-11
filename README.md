@@ -17,11 +17,19 @@ the `agentic-review-audit` artifact on the Action run.
 
 ## How it runs
 
-- `.github/workflows/reviewer.yml` runs on PRs opened or marked ready for review.
-  Draft PRs are skipped.
+- `.github/workflows/reviewer.yml` runs on same-repo PRs opened or marked ready for review.
+  Draft PRs are skipped; converting a PR to draft and back reruns the review.
 - `tools/reviewer/` is a copy of the reviewer package from the course repo
-  (`final-project/reviewer/`, branch `fp-show-refuted`). It isn't part of this project's test suite.
-- Reproducing tests run in a bubblewrap sandbox with no network and no secrets.
+  (`final-project/reviewer/`, `main` at 36e00fb, 11 December). It isn't part of this project's
+  test suite. The workflow installs it from the PR's **base** commit, so a PR cannot change
+  the reviewer that reviews it.
+- Every test run (the PR's tests, the model's reproducing test, the fix check) happens in a
+  bubblewrap sandbox: no network, its own PID namespace, no secret-named variables, and the
+  worktree's `.git` read-only. Merge tests each fix in a fresh scratch worktree, never the
+  checkout. The checkout keeps no credentials; `git push` gets the token from its environment.
+- Find sees the diff and the changed files; at most 10 findings are verified per run; Verify
+  may rewrite a broken test once. A fix may change only the PR's own files plus its reproducing
+  test, at most 40 production lines, with no new, binary, symlinked or deleted files.
 - Claude Opus 5.5 reviews the diff and Claude Sonnet 5.5 writes the tests and fixes. The repo
   variables `REVIEWER_MODEL` and `CODER_MODEL` change either one.
 

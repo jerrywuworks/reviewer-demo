@@ -1,10 +1,13 @@
 """Small GitHub Actions adapter, implemented with the preinstalled ``gh`` CLI."""
 
+import base64
 import json
+import os
 import subprocess
 from pathlib import Path
 
 from reviewer.finding import Finding
+from reviewer.merge import SAFE_GIT
 from reviewer.report import inline_comments, summary
 
 
@@ -36,13 +39,29 @@ class GitHub:
         """Push HEAD to the PR branch; return None on success, else why it failed.
 
         Never forces: if the branch moved since the review started, the push is
-        rejected and the fixes stay unpushed.
+        rejected and the fixes stay unpushed. The checkout keeps no credentials
+        (persist-credentials: false); GITHUB_TOKEN is handed to this one git process
+        through its environment, never its arguments or a config file.
         """
-        r = subprocess.run(["git", "-C", repo, "push", "-q", remote, f"HEAD:refs/heads/{branch}"],
-                           capture_output=True, text=True)
+        r = subprocess.run(["git", *SAFE_GIT, "-C", repo, "push", "-q", remote,
+                            f"HEAD:refs/heads/{branch}"],
+                           capture_output=True, text=True, env=push_env())
         if r.returncode:
             return r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "git push failed"
         return None
+
+
+def push_env(token: str | None = None) -> dict | None:
+    """The environment for git push: GITHUB_TOKEN as an HTTP auth header, set through
+    GIT_CONFIG_* variables so it never lands in argv or .git/config. None: no token."""
+    token = token if token is not None else os.environ.get("GITHUB_TOKEN")
+    if not token:
+        return None
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {**os.environ, "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"http.{server}/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}"}
 
 
 def write_report(audit_path: str, findings: list[Finding], merges: list[dict]) -> None:

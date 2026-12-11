@@ -6,6 +6,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from reviewer.finding import Finding, Location
 
@@ -31,7 +32,8 @@ Answer with one JSON object:
   "explanation": "<what is wrong and why>",
   "confidence": <0..1, probability a maintainer would accept this as a real issue>}]}
 Line numbers refer to the new version of the file. Use {"findings": []} if
-nothing is wrong."""
+nothing is wrong. You may also get the full new version of each changed file, for
+context: report only problems the pull request introduces."""
 
 REPROMPT = """Your reply was not the JSON object asked for. Answer again with only
 {"findings": [...]} as described, and nothing else."""
@@ -130,10 +132,23 @@ def parse_findings(reply: str) -> list[Finding]:
     return list(best.values())
 
 
-def find(diff: str, model: str, chat=claude_chat) -> list[Finding]:
+MAX_FILE_CHARS = 40_000  # a changed file longer than this is left out of Find's context
+
+
+def with_files(diff: str, files: dict[str, str] | None) -> str:
+    """Find's input: the diff, then each changed file as it is at the PR's head."""
+    shown = {f: text for f, text in (files or {}).items() if len(text) <= MAX_FILE_CHARS}
+    if not shown:
+        return diff
+    return f"Diff:\n{diff}\n\n" + "\n\n".join(f"{f} at head:\n{text}" for f, text in shown.items())
+
+
+def find(diff: str, model: str, chat=claude_chat, files: dict[str, str] | None = None) -> list[Finding]:
+    """files: changed path -> its contents at head, shown after the diff (None: diff only)."""
     if not diff.strip():
         return []
-    messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": diff}]
+    messages = [{"role": "system", "content": PROMPT},
+                {"role": "user", "content": with_files(diff, files)}]
     reply = chat(model, messages)
     try:
         return parse_findings(reply)
@@ -146,3 +161,83 @@ def find(diff: str, model: str, chat=claude_chat) -> list[Finding]:
     except ValueError as e:
         print(f"find: bad reply again ({e}); returning no findings", file=sys.stderr)
         return []
+
+
+LINE_SLACK = 2  # two findings' line ranges "overlap" if they come within this many lines
+
+
+def _near(a: Finding, b: Finding) -> bool:
+    """Same file and line ranges overlapping, allowing LINE_SLACK. Categories are ignored:
+    models label the same issue differently (bug / error-handling / design)."""
+    la, lb = a.location, b.location
+    return (la.file == lb.file and la.start_line <= lb.end_line + LINE_SLACK
+            and lb.start_line <= la.end_line + LINE_SLACK)
+
+
+def vote(passes: list[list[Finding]]) -> tuple[list[Finding], list[dict]]:
+    """Majority vote over independent Find passes.
+
+    Findings from all passes are clustered by _near (single linkage, so A~B and B~C put
+    A, B and C in one cluster). A cluster is kept only if a strict majority of passes have a
+    member in it. Its representative is the highest-confidence member, with confidence set to
+    the mean, over the passes that found it, of that pass's best confidence in the cluster.
+    The mean (rather than confidence x vote share) keeps the number on the same scale as a
+    single pass's estimate, which calibrate() and the --max-findings ranking assume; the vote
+    share is already used once, as the keep/drop threshold, and counting it twice would push
+    every 2-of-3 finding below single-pass ones.
+
+    Returns (kept, clusters): clusters describes every cluster, kept or dropped, for the audit.
+    ponytail: two distinct issues within LINE_SLACK lines collapse into one cluster and only the
+    representative is verified; split clusters by explanation if that ever costs a real bug.
+    """
+    items = [(p, f) for p, fs in enumerate(passes) for f in fs]
+    parent = list(range(len(items)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            if _near(items[i][1], items[j][1]):
+                parent[root(i)] = root(j)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(items)):
+        groups.setdefault(root(i), []).append(i)
+
+    kept, clusters = [], []
+    for members in groups.values():
+        best_per_pass: dict[int, float] = {}
+        for i in members:
+            p, f = items[i]
+            best_per_pass[p] = max(best_per_pass.get(p, 0.0), f.confidence)
+        rep = max((items[i][1] for i in members), key=lambda f: f.confidence)
+        votes = len(best_per_pass)
+        keep = 2 * votes > len(passes)
+        mean = sum(best_per_pass.values()) / votes
+        clusters.append({"file": rep.location.file, "start_line": rep.location.start_line,
+                         "end_line": rep.location.end_line, "category": rep.category,
+                         "votes": votes, "members": len(members), "kept": keep,
+                         "confidence": round(mean, 4)})
+        if keep:
+            rep.confidence = mean
+            kept.append(rep)
+    order = lambda f: (f.location.file, f.location.start_line, f.location.end_line)  # noqa: E731
+    kept.sort(key=order)
+    clusters.sort(key=lambda c: (c["file"], c["start_line"], c["end_line"]))
+    return kept, clusters
+
+
+def find_voted(diff: str, model: str, passes: int, chat=claude_chat,
+               files: dict[str, str] | None = None) -> tuple[list[Finding], list[dict] | None]:
+    """passes == 1: find() exactly, no vote. passes > 1: that many independent find() calls in
+    parallel threads (same prompt and input), then vote(). Every chat call goes through chat,
+    so a caller that counts calls sees all of them. Returns (findings, clusters or None)."""
+    if passes <= 1:
+        return find(diff, model, chat=chat, files=files), None
+    if not diff.strip():
+        return [], []
+    with ThreadPoolExecutor(max_workers=passes) as pool:
+        results = list(pool.map(lambda _: find(diff, model, chat=chat, files=files), range(passes)))
+    return vote(results)

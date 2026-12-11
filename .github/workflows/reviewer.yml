@@ -1,61 +1,77 @@
 name: Agentic review
 
+# Same-repo PRs only. Draft PRs are skipped: marking one ready for review starts the review,
+# and converting a PR to draft and back reruns it. (There is no `/review` comment trigger:
+# comment events carry no PR head, and it widened who could start a run that holds secrets.)
 on:
   pull_request:
     types: [opened, ready_for_review]
-  issue_comment:
-    types: [created]
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  statuses: write
+  contents: write       # push kept fix commits to the PR branch
+  pull-requests: write  # post the review
+  statuses: write       # the agentic-review status
+
+# one review per PR at a time; a newer run replaces an older one
+concurrency:
+  group: agentic-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   review:
-    # drafts are skipped: marking one ready for review starts the review
     if: >-
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event.issue.pull_request && github.event.comment.body == '/review' &&
-       github.event.issue.pull_request.head.repo.full_name == github.repository &&
-       (github.event.comment.author_association == 'COLLABORATOR' ||
-        github.event.comment.author_association == 'MEMBER' ||
-        github.event.comment.author_association == 'OWNER'))
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 20  # a hard cap on time, and so on model spend
     steps:
-      - uses: actions/checkout@v4
+      # The reviewer comes from the base branch, never from the PR it reviews: otherwise a
+      # PR could change the reviewer (its prompts, sandbox or merge rules) that judges it.
+      - name: Check out the reviewer from the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: reviewer-src
+          sparse-checkout: tools/reviewer
+          persist-credentials: false
+      - name: Check out the PR
+        uses: actions/checkout@v4
         with:
           # the head branch, not a detached SHA, so kept fixes can be pushed back to the PR
-          ref: ${{ github.head_ref || github.event.issue.pull_request.head.sha }}
+          ref: ${{ github.head_ref }}
+          path: pr
           fetch-depth: 0
+          # no token in pr/.git/config, where the PR's tests could read it; the push step
+          # receives GITHUB_TOKEN through its environment only (reviewer/github.py)
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
-      - run: pip install -e "tools/reviewer[test]"  # pytest runs the reproducing tests
+      - run: pip install "./reviewer-src/tools/reviewer[test]"  # pytest runs the reproducing tests
       - name: Install and check the test sandbox
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
           # Ubuntu 24.04 blocks unprivileged user namespaces, which bwrap needs
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          bwrap --die-with-parent --unshare-user --unshare-net --ro-bind / / true
+          # the same namespaces the reviewer's sandbox uses (reviewer/sandbox.py)
+          bwrap --die-with-parent --new-session --unshare-all --unshare-user \
+            --ro-bind / / --tmpfs /tmp --proc /proc --dev /dev true
           echo "sandbox ok"
       - name: Set a git identity for fix commits
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C pr config user.name "github-actions[bot]"
+          git -C pr config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Run reviewer
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_REF: ${{ github.head_ref }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # passed through env, never pasted into the script, so a branch name can't inject shell
-          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REVIEWER_MODEL: ${{ vars.REVIEWER_MODEL || 'claude-opus-5-5' }}
           CODER_MODEL: ${{ vars.CODER_MODEL || 'claude-sonnet-5-5' }}
         run: >-
-          reviewer-action --repo . --base "origin/$BASE_REF" --head HEAD
+          reviewer-action --repo pr --base "origin/$BASE_REF" --head HEAD
           --provider anthropic --reviewer-model "$REVIEWER_MODEL"
           --coder-model "$CODER_MODEL" --audit audit.json
       - uses: actions/upload-artifact@v4

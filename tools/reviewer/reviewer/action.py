@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import traceback
 
 from reviewer.cli import main as review_main
 from reviewer.finding import Finding
@@ -30,8 +31,22 @@ def main(argv=None, gh=None) -> int:
                                     ("--reviewer-model", args.reviewer_model),
                                     ("--coder-model", args.coder_model)) if value
               for x in (flag, value)]
-    if review_main(["--repo", args.repo, "--base", args.base, "--head", args.head, *models,
-                    "--provider", args.provider, "--audit", args.audit, "--out", "findings.json"]):
+    if gh is None and os.environ.get("GITHUB_REPOSITORY") and os.environ.get("PR_NUMBER"):
+        gh = GitHub(os.environ["GITHUB_REPOSITORY"], int(os.environ["PR_NUMBER"]))
+    started_at = subprocess.run(["git", "-C", args.repo, "rev-parse", args.head],
+                                capture_output=True, text=True).stdout.strip()
+    if gh and started_at:
+        gh.status("pending", "Review running", started_at)
+    try:
+        failed = review_main(["--repo", args.repo, "--base", args.base, "--head", args.head,
+                              *models, "--provider", args.provider, "--audit", args.audit,
+                              "--out", "findings.json"])
+    except Exception:
+        failed = True
+        traceback.print_exc()
+    if failed:
+        if gh and started_at:  # never leave a crashed run looking like a pass, or pending
+            gh.status("failure", "Review failed; see the workflow log", started_at)
         return 1
     findings = [Finding.from_dict(x) for x in json.loads(open("findings.json").read())]
     audit = json.loads(open(args.audit).read())
@@ -55,7 +70,7 @@ def main(argv=None, gh=None) -> int:
                     f.fix_commit_url = f"{server}/{gh.repository}/commit/{sha}"
 
     # the audit holds every finding; refuted ones are named in the summary
-    refuted = [Finding.from_dict({k: v for k, v in d.items() if k != "error"})
+    refuted = [Finding.from_dict({k: v for k, v in d.items() if k not in ("error", "critic")})
                for d in audit.get("findings", []) if d.get("outcome") == "refuted"]
     gh.review(findings, merges, commit_id=reviewed, push_error=push_error, refuted=refuted)
     gh.status("success", "Review completed" + ("; fixes not pushed" if push_error else ""),
